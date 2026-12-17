@@ -4,7 +4,7 @@ from utils.test.oracle_report_helpers import oracle_report
 from utils.config import (
     contracts,
     get_deployer_account,
-    network_name,
+    L1_OPTIMISM_TOKEN_RATE_PUSHER,
     L1_TOKEN_RATE_NOTIFIER,
     WSTETH_TOKEN,
     ACCOUNTING_ORACLE,
@@ -41,9 +41,17 @@ def withdrawal_queue() -> Contract:
     return contracts.withdrawal_queue
 
 
-def test_oracle_report_revert():
-    """Test oracle report reverts when messenger is empty"""
-    interface.TokenRateNotifierV2(L1_TOKEN_RATE_NOTIFIER)
+@pytest.fixture()
+def optimism_pusher_registered():
+    notifier = interface.TokenRateNotifierV2(L1_TOKEN_RATE_NOTIFIER)
+    return any(notifier.observers(i)[0] == L1_OPTIMISM_TOKEN_RATE_PUSHER for i in range(notifier.observersLength()))
+
+
+def test_oracle_report_revert(optimism_pusher_registered):
+    """An observer reverting without data must revert the report."""
+    if not optimism_pusher_registered:
+        notifier = interface.TokenRateNotifierV2(L1_TOKEN_RATE_NOTIFIER)
+        notifier.addObserver(L1_OPTIMISM_TOKEN_RATE_PUSHER, OBSERVER_KIND_NO_ARGS, {"from": notifier.owner()})
 
     web3.provider.make_request("hardhat_setCode", [L1_OPTIMISM_CROSS_DOMAIN_MESSENGER, "0x"])
     web3.provider.make_request("evm_setAccountCode", [L1_OPTIMISM_CROSS_DOMAIN_MESSENGER, "0x"])
@@ -70,8 +78,8 @@ def test_only_accounting_can_call_handle_post_token_rebase():
         )
 
 
-def test_oracle_report_pushes_rate():
-    """Test oracle report emits cross domain messenger event"""
+def test_oracle_report_pushes_rate(optimism_pusher_registered):
+    """The latest report rate reaches Optimism automatically or via a permissionless push."""
 
     # Load OpCrossDomainMessenger interface to register SentMessage event
     interface.OpCrossDomainMessenger(L1_OPTIMISM_CROSS_DOMAIN_MESSENGER)
@@ -81,6 +89,11 @@ def test_oracle_report_pushes_rate():
         report_el_vault=True,
         report_withdrawals_vault=False,
     )
+
+    if not optimism_pusher_registered:
+        assert "SentMessage" not in tx.events
+        pusher = interface.ITokenRatePusher(L1_OPTIMISM_TOKEN_RATE_PUSHER)
+        tx = pusher.pushTokenRate({"from": accounts[0]})
 
     tokenRateOracle = interface.ITokenRateUpdatable(L2_TOKEN_RATE_ORACLE)
 
